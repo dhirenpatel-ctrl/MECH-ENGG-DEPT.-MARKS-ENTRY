@@ -1,4 +1,3 @@
-import base64
 import sqlite3
 from io import BytesIO
 from pathlib import Path
@@ -12,8 +11,8 @@ COLLEGE_NAME = "GOVERNMENT POLYTECHNIC VALSAD"
 DEPARTMENT_NAME = "MECHANICAL ENGINEERING DEPARTMENT"
 ADMIN_PASSWORD = "Dhirwn071116" 
 
-COLLEGE_LOGO_FILE = "college_logo.png"  # Place inside the same folder as app.py
-DEPT_LOGO_FILE = "dept_logo.png"        # Place inside the same folder as app.py
+COLLEGE_LOGO_FILE = "college_logo.png"  
+DEPT_LOGO_FILE = "dept_logo.png"       
 
 APP_DIR = Path(__file__).resolve().parent
 DB_FILE = str(APP_DIR / "midsem_marks.db")
@@ -28,16 +27,15 @@ def clean_columns(df):
     return df
 
 
-def get_img_base64(base_filename):
-    """Finds the logo next to app.py (checking .png, .jpg, .jpeg, .webp) and encodes it."""
-    stem = Path(base_filename).stem
-    for ext in [".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".JPEG", ".WEBP"]:
-        candidate = APP_DIR / f"{stem}{ext}"
-        if candidate.exists():
-            mime = "jpeg" if ext.lower() in [".jpg", ".jpeg"] else ext.lower().lstrip(".")
-            with open(candidate, "rb") as f:
-                return base64.b64encode(f.read()).decode(), mime
-    return None, None
+def find_logo_file(base_filename):
+    """Finds the logo file next to app.py regardless of extension (.png/.jpg/.jpeg/.webp) or case."""
+    stem = Path(base_filename).stem.lower()
+    if not APP_DIR.exists():
+        return None
+    for f in APP_DIR.iterdir():
+        if f.is_file() and f.stem.lower() == stem and f.suffix.lower() in [".png", ".jpg", ".jpeg", ".webp"]:
+            return str(f)
+    return None
 
 
 # --- DATABASE INITIALIZATION ---
@@ -333,38 +331,38 @@ def build_compiled_excel(conn):
 
 
 # --- COLLEGE & DEPARTMENT HEADER WITH LOGOS & CUSTOM TYPOGRAPHY ---
-college_logo_b64, college_mime = get_img_base64(COLLEGE_LOGO_FILE)
-dept_logo_b64, dept_mime = get_img_base64(DEPT_LOGO_FILE)
+college_logo_path = find_logo_file(COLLEGE_LOGO_FILE)
+dept_logo_path = find_logo_file(DEPT_LOGO_FILE)
 
-left_logo_html = (
-    f'<img src="data:image/{college_mime};base64,{college_logo_b64}" style="height: 76px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
-    if college_logo_b64 else ""
-)
-right_logo_html = (
-    f'<img src="data:image/{dept_mime};base64,{dept_logo_b64}" style="height: 76px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
-    if dept_logo_b64 else ""
-)
+col_left, col_mid, col_right = st.columns([1, 5, 1])
 
-st.markdown(
-    f"""
-    <div style="background-color: #1E3A8A; padding: 18px 24px; border-radius: 10px; margin-bottom: 18px; border-left: 6px solid #38BDF8; display: flex; align-items: center; justify-content: space-between; gap: 18px;">
-        <div style="flex-shrink: 0;">{left_logo_html}</div>
-        <div style="text-align: center; flex-grow: 1;">
-            <h2 style="color: #FFFFFF; margin: 0; font-family: 'Georgia', 'Times New Roman', serif; font-size: 28px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">
-                {COLLEGE_NAME}
-            </h2>
-            <h4 style="color: #BAE6FD; margin: 6px 0 6px 0; font-family: 'Segoe UI', 'Calibri', sans-serif; font-size: 18px; font-weight: 600; letter-spacing: 0.4px;">
-                {DEPARTMENT_NAME}
-            </h4>
-            <p style="color: #E2E8F0; margin: 0; font-family: 'Segoe UI', 'Calibri', sans-serif; font-size: 14px;">
-                Examination Marks Entry Portal (Mid-Sem • Remedial • ESE • PA)
-            </p>
-        </div>
-        <div style="flex-shrink: 0;">{right_logo_html}</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+with col_left:
+    if college_logo_path:
+        st.image(college_logo_path, use_container_width=True)
+
+with col_mid:
+    st.markdown(
+        f"""
+<div style="background-color: #1E3A8A; padding: 16px 22px; border-radius: 10px; border-left: 6px solid #38BDF8; border-right: 6px solid #38BDF8; text-align: center;">
+<h2 style="color: #FFFFFF; margin: 0; font-family: 'Georgia', 'Times New Roman', serif; font-size: 26px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">{COLLEGE_NAME}</h2>
+<h4 style="color: #BAE6FD; margin: 6px 0 6px 0; font-family: 'Segoe UI', 'Calibri', sans-serif; font-size: 17px; font-weight: 600; letter-spacing: 0.4px;">{DEPARTMENT_NAME}</h4>
+<p style="color: #E2E8F0; margin: 0; font-family: 'Segoe UI', 'Calibri', sans-serif; font-size: 13px;">Examination Marks Entry Portal (Mid-Sem • Remedial • ESE • PA)</p>
+</div>
+""",
+        unsafe_allow_html=True,
+    )
+
+with col_right:
+    if dept_logo_path:
+        st.image(dept_logo_path, use_container_width=True)
+
+if not college_logo_path or not dept_logo_path:
+    st.warning(
+        f"Logo check in `{APP_DIR}` — Found College Logo: `{bool(college_logo_path)}` | Found Dept Logo: `{bool(dept_logo_path)}`. "
+        f"Ensure image files are named `{COLLEGE_LOGO_FILE}` and `{DEPT_LOGO_FILE}`."
+    )
+
+st.markdown("<div style='margin-bottom: 12px;'></div>", unsafe_allow_html=True)
 
 conn = get_connection()
 is_admin = False
