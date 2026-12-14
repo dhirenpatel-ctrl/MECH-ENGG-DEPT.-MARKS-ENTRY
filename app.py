@@ -1,7 +1,9 @@
+import base64
 import sqlite3
+from io import BytesIO
+from pathlib import Path
 import pandas as pd
 import streamlit as st
-from io import BytesIO
 
 # ==========================================
 # 1. CUSTOMIZE YOUR COLLEGE & ADMIN DETAILS
@@ -9,6 +11,9 @@ from io import BytesIO
 COLLEGE_NAME = "GOVERNMENT POLYTECHNIC VALSAD"
 DEPARTMENT_NAME = "MECHANICAL ENGINEERING DEPARTMENT"
 ADMIN_PASSWORD = "Dhirwn071116" 
+
+COLLEGE_LOGO_FILE = "college_logo.png" 
+DEPT_LOGO_FILE = "dept_logo.png"       
 
 DB_FILE = "midsem_marks.db"
 MASTER_EXCEL = "master_data.xlsx"
@@ -20,6 +25,15 @@ def clean_columns(df):
     """Removes extra spaces, replaces spaces with underscores, and lowercases headers."""
     df.columns = [str(col).strip().replace(" ", "_").lower() for col in df.columns]
     return df
+
+
+def get_img_base64(img_path):
+    """Converts a local image file to a base64 string so it renders cleanly inside the HTML banner."""
+    path_obj = Path(img_path)
+    if path_obj.exists():
+        with open(path_obj, "rb") as f:
+            return base64.b64encode(f.read()).decode()
+    return None
 
 
 # --- DATABASE INITIALIZATION ---
@@ -39,6 +53,7 @@ def init_db():
             course_code TEXT PRIMARY KEY,
             course_name TEXT,
             semester TEXT,
+            course_password TEXT DEFAULT '',
             mid_max INTEGER DEFAULT 0,
             mid_pass INTEGER DEFAULT 0,
             ese_max INTEGER DEFAULT 0,
@@ -51,6 +66,12 @@ def init_db():
             q4_max REAL
         )
     """)
+
+    # Safely add course_password column if upgrading an existing database
+    existing_cols = [row[1] for row in cursor.execute("PRAGMA table_info(courses)").fetchall()]
+    if "course_password" not in existing_cols:
+        cursor.execute("ALTER TABLE courses ADD COLUMN course_password TEXT DEFAULT ''")
+
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS marks (
             enrollment_no TEXT,
@@ -74,6 +95,7 @@ def init_db():
             st.error(f"Error reading {MASTER_EXCEL}: {e}")
             st.stop()
 
+    conn.commit()
     conn.close()
 
 
@@ -83,7 +105,7 @@ def get_connection():
 
 
 def sync_from_excel(conn):
-    """Reads Courses sheet + per-semester student sheets, filtering out 'Not Enrolled' placeholders."""
+    """Reads Courses sheet (with per-course passwords) + per-semester student sheets without deleting old marks."""
     xl = pd.ExcelFile(MASTER_EXCEL)
     df_courses = clean_columns(xl.parse("Courses"))
     cursor = conn.cursor()
@@ -105,12 +127,10 @@ def sync_from_excel(conn):
         if "enrollment_no" not in df_stu.columns or "student_name" not in df_stu.columns:
             continue
 
-        # Use explicit 'semester' column if present; otherwise use the Excel tab name (e.g., 'Sem 1')
         has_sem_col = "semester" in df_stu.columns
 
         for _, row in df_stu.dropna(subset=["enrollment_no"]).iterrows():
             enroll_val = str(row["enrollment_no"]).strip()
-            # Skip 'Not Enrolled' or invalid placeholder enrollment numbers
             if not enroll_val or enroll_val.lower() in ["not enrolled", "na", "n/a", "nan", "-"]:
                 continue
 
@@ -134,8 +154,15 @@ def sync_from_excel(conn):
                 ),
             )
 
-    # 3. Add/update courses (default to 0 if a component column is blank/omitted)
+    # 3. Add/update courses including optional course_password
     for _, row in df_courses.dropna(subset=["course_code"]).iterrows():
+        c_pwd = ""
+        if "course_password" in df_courses.columns and pd.notna(row["course_password"]):
+            raw_pwd = str(row["course_password"]).strip()
+            if raw_pwd.endswith(".0") and raw_pwd[:-2].isdigit():
+                raw_pwd = raw_pwd[:-2]
+            c_pwd = raw_pwd
+
         mid_max = int(row["mid_max"]) if "mid_max" in df_courses.columns and pd.notna(row["mid_max"]) else 0
         mid_pass = int(row["mid_pass"]) if "mid_pass" in df_courses.columns and pd.notna(row["mid_pass"]) else 0
         ese_max = int(row["ese_max"]) if "ese_max" in df_courses.columns and pd.notna(row["ese_max"]) else 0
@@ -151,14 +178,15 @@ def sync_from_excel(conn):
         cursor.execute(
             """
             INSERT INTO courses (
-                course_code, course_name, semester,
+                course_code, course_name, semester, course_password,
                 mid_max, mid_pass, ese_max, ese_pass, pa_max, pa_pass,
                 q1_max, q2_max, q3_max, q4_max
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(course_code) DO UPDATE SET
                 course_name = excluded.course_name,
                 semester = excluded.semester,
+                course_password = excluded.course_password,
                 mid_max = excluded.mid_max,
                 mid_pass = excluded.mid_pass,
                 ese_max = excluded.ese_max,
@@ -174,6 +202,7 @@ def sync_from_excel(conn):
                 str(row["course_code"]).strip(),
                 str(row["course_name"]).strip(),
                 str(row["semester"]).strip(),
+                c_pwd,
                 mid_max, mid_pass, ese_max, ese_pass, pa_max, pa_pass,
                 q1_m, q2_m, q3_m, q4_m,
             ),
@@ -249,7 +278,6 @@ def build_compiled_excel(conn):
 
     output = BytesIO()
     with pd.ExcelWriter(output, engine="openpyxl") as writer:
-        # 1. Wide Marksheet tab per Semester
         for sem_name, sem_group in raw_df.groupby("Semester"):
             wide_rows = []
             for (enroll, name), stu_df in sem_group.groupby(["Enrollment No", "Student Name"]):
@@ -285,7 +313,6 @@ def build_compiled_excel(conn):
             ws["A1"] = COLLEGE_NAME
             ws["A2"] = f"{DEPARTMENT_NAME} — {sem_name} Compiled Mark Sheet (Mid / Remedial / ESE / PA)"
 
-        # 2. Detailed Question-Wise Audit Log tab
         audit_cols = [
             "Semester", "Enrollment No", "Student Name", "Course Code", "Course Name",
             "Mid_Max", "Mid_Q1", "Mid_Q2", "Mid_Q3", "Mid_Q4", "Mid_Total", "Mid_Status",
@@ -301,19 +328,36 @@ def build_compiled_excel(conn):
     return output.getvalue()
 
 
-# --- COLLEGE & DEPARTMENT HEADER ---
+# --- COLLEGE & DEPARTMENT HEADER WITH LOGOS ---
+college_logo_b64 = get_img_base64(COLLEGE_LOGO_FILE)
+dept_logo_b64 = get_img_base64(DEPT_LOGO_FILE)
+
+left_logo_html = (
+    f'<img src="data:image/png;base64,{college_logo_b64}" style="height: 74px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
+    if college_logo_b64 else ""
+)
+right_logo_html = (
+    f'<img src="data:image/png;base64,{dept_logo_b64}" style="height: 74px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
+    if dept_logo_b64 else ""
+)
+
 st.markdown(
     f"""
-    <div style="background-color: #1E3A8A; padding: 18px 24px; border-radius: 10px; margin-bottom: 18px; border-left: 6px solid #38BDF8;">
-        <h2 style="color: #FFFFFF; margin: 0; font-size: 24px; letter-spacing: 0.5px;">{COLLEGE_NAME}</h2>
-        <h4 style="color: #BAE6FD; margin: 4px 0 6px 0; font-weight: 500; font-size: 16px;">{DEPARTMENT_NAME}</h4>
-        <p style="color: #E2E8F0; margin: 0; font-size: 14px;">Examination Marks Entry Portal (Mid-Sem • Remedial • ESE • PA)</p>
+    <div style="background-color: #1E3A8A; padding: 16px 24px; border-radius: 10px; margin-bottom: 18px; border-left: 6px solid #38BDF8; display: flex; align-items: center; justify-content: space-between; gap: 18px;">
+        <div style="flex-shrink: 0;">{left_logo_html}</div>
+        <div style="text-align: center; flex-grow: 1;">
+            <h2 style="color: #FFFFFF; margin: 0; font-size: 24px; letter-spacing: 0.5px;">{COLLEGE_NAME}</h2>
+            <h4 style="color: #BAE6FD; margin: 4px 0 6px 0; font-weight: 500; font-size: 16px;">{DEPARTMENT_NAME}</h4>
+            <p style="color: #E2E8F0; margin: 0; font-size: 14px;">Examination Marks Entry Portal (Mid-Sem • Remedial • ESE • PA)</p>
+        </div>
+        <div style="flex-shrink: 0;">{right_logo_html}</div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
 conn = get_connection()
+is_admin = False
 
 # --- SIDEBAR: 4 EXAM TYPES & ADMIN CONTROLS ---
 with st.sidebar:
@@ -336,7 +380,6 @@ with st.sidebar:
     }
     db_exam_type = exam_map[exam_choice]
 
-    # Filter semesters that have at least one course with this active component
     if db_exam_type in ["Mid", "Remedial"]:
         comp_filter = "mid_max > 0"
     elif db_exam_type == "ESE":
@@ -348,8 +391,8 @@ with st.sidebar:
         f"SELECT DISTINCT semester FROM courses WHERE {comp_filter} ORDER BY semester", conn
     )["semester"].tolist()
 
-    # --- PROTECTED COORDINATOR CONTROLS ---
     def render_admin_panel():
+        global is_admin
         st.divider()
         st.header("Coordinator Tools (Admin Only)")
         entered_pwd = st.text_input(
@@ -357,7 +400,8 @@ with st.sidebar:
         )
         if entered_pwd:
             if entered_pwd == ADMIN_PASSWORD:
-                st.success("Admin access verified.")
+                is_admin = True
+                st.success("Admin access verified (All courses unlocked).")
                 excel_bytes = build_compiled_excel(conn)
                 st.download_button(
                     label="Download Compiled Mark Sheet (Excel)",
@@ -371,7 +415,7 @@ with st.sidebar:
                 if st.button("Sync New Semester from master_data.xlsx"):
                     try:
                         sync_from_excel(conn)
-                        st.success("Students & courses synced! Old marks remain safe.")
+                        st.success("Students, courses & course passwords synced!")
                         st.rerun()
                     except Exception as e:
                         st.error(f"Sync failed (close Excel if open): {e}")
@@ -386,7 +430,8 @@ with st.sidebar:
     selected_sem = st.selectbox("Select Semester", semesters)
 
     courses_df = pd.read_sql(
-        f"""SELECT course_code, course_name, mid_max, mid_pass, ese_max, ese_pass, pa_max, pa_pass,
+        f"""SELECT course_code, course_name, course_password,
+                   mid_max, mid_pass, ese_max, ese_pass, pa_max, pa_pass,
                    q1_max, q2_max, q3_max, q4_max
             FROM courses WHERE semester = ? AND {comp_filter}
             ORDER BY course_code""",
@@ -402,6 +447,7 @@ with st.sidebar:
     c_info = course_options[selected_course_label]
     course_code = c_info["course_code"]
     course_name = c_info["course_name"]
+    required_course_pwd = str(c_info["course_password"] or "").strip()
 
     if db_exam_type in ["Mid", "Remedial"]:
         max_marks = int(c_info["mid_max"])
@@ -415,9 +461,29 @@ with st.sidebar:
 
     render_admin_panel()
 
-# --- MAIN PANEL: MARKS ENTRY GRID ---
+# --- COURSE PASSWORD GATE ---
 st.subheader(f"[{exam_choice}] {course_code} — {course_name}")
 
+if required_course_pwd and not is_admin:
+    col_pwd, _ = st.columns([1.2, 2])
+    with col_pwd:
+        faculty_pwd = st.text_input(
+            f"Enter Course Password for {course_code}",
+            type="password",
+            key=f"pwd_{course_code}",
+            placeholder="Faculty Subject PIN",
+        )
+    if faculty_pwd != required_course_pwd and faculty_pwd != ADMIN_PASSWORD:
+        if faculty_pwd:
+            st.error("Incorrect password for this course.")
+        else:
+            st.info(
+                f"This subject ({course_code}) is password-protected. Enter the course PIN assigned to {course_code} to view or enter marks."
+            )
+        conn.close()
+        st.stop()
+
+# --- MAIN PANEL: MARKS ENTRY GRID ---
 if db_exam_type in ["Mid", "Remedial"]:
     st.caption(
         f"Enter question-wise marks (Q1–Q4). Maximum Total: {max_marks} | Passing Marks: {pass_marks}. Total calculates automatically on save."
