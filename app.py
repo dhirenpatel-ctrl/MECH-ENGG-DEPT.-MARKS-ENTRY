@@ -12,11 +12,12 @@ COLLEGE_NAME = "GOVERNMENT POLYTECHNIC VALSAD"
 DEPARTMENT_NAME = "MECHANICAL ENGINEERING DEPARTMENT"
 ADMIN_PASSWORD = "Dhirwn071116" 
 
-COLLEGE_LOGO_FILE = "college_logo.png" 
-DEPT_LOGO_FILE = "dept_logo.png"       
+COLLEGE_LOGO_FILE = "college_logo.png"  # Place inside the same folder as app.py
+DEPT_LOGO_FILE = "dept_logo.png"        # Place inside the same folder as app.py
 
-DB_FILE = "midsem_marks.db"
-MASTER_EXCEL = "master_data.xlsx"
+APP_DIR = Path(__file__).resolve().parent
+DB_FILE = str(APP_DIR / "midsem_marks.db")
+MASTER_EXCEL = str(APP_DIR / "master_data.xlsx")
 
 st.set_page_config(page_title="Exam Marks Entry Portal", layout="wide")
 
@@ -27,13 +28,16 @@ def clean_columns(df):
     return df
 
 
-def get_img_base64(img_path):
-    """Converts a local image file to a base64 string so it renders cleanly inside the HTML banner."""
-    path_obj = Path(img_path)
-    if path_obj.exists():
-        with open(path_obj, "rb") as f:
-            return base64.b64encode(f.read()).decode()
-    return None
+def get_img_base64(base_filename):
+    """Finds the logo next to app.py (checking .png, .jpg, .jpeg, .webp) and encodes it."""
+    stem = Path(base_filename).stem
+    for ext in [".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".JPEG", ".WEBP"]:
+        candidate = APP_DIR / f"{stem}{ext}"
+        if candidate.exists():
+            mime = "jpeg" if ext.lower() in [".jpg", ".jpeg"] else ext.lower().lstrip(".")
+            with open(candidate, "rb") as f:
+                return base64.b64encode(f.read()).decode(), mime
+    return None, None
 
 
 # --- DATABASE INITIALIZATION ---
@@ -92,7 +96,7 @@ def init_db():
         try:
             sync_from_excel(conn)
         except Exception as e:
-            st.error(f"Error reading {MASTER_EXCEL}: {e}")
+            st.error(f"Error reading master_data.xlsx: {e}")
             st.stop()
 
     conn.commit()
@@ -328,27 +332,33 @@ def build_compiled_excel(conn):
     return output.getvalue()
 
 
-# --- COLLEGE & DEPARTMENT HEADER WITH LOGOS ---
-college_logo_b64 = get_img_base64(COLLEGE_LOGO_FILE)
-dept_logo_b64 = get_img_base64(DEPT_LOGO_FILE)
+# --- COLLEGE & DEPARTMENT HEADER WITH LOGOS & CUSTOM TYPOGRAPHY ---
+college_logo_b64, college_mime = get_img_base64(COLLEGE_LOGO_FILE)
+dept_logo_b64, dept_mime = get_img_base64(DEPT_LOGO_FILE)
 
 left_logo_html = (
-    f'<img src="data:image/png;base64,{college_logo_b64}" style="height: 74px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
+    f'<img src="data:image/{college_mime};base64,{college_logo_b64}" style="height: 76px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
     if college_logo_b64 else ""
 )
 right_logo_html = (
-    f'<img src="data:image/png;base64,{dept_logo_b64}" style="height: 74px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
+    f'<img src="data:image/{dept_mime};base64,{dept_logo_b64}" style="height: 76px; width: auto; background: #FFFFFF; padding: 4px; border-radius: 8px;">'
     if dept_logo_b64 else ""
 )
 
 st.markdown(
     f"""
-    <div style="background-color: #1E3A8A; padding: 16px 24px; border-radius: 10px; margin-bottom: 18px; border-left: 6px solid #38BDF8; display: flex; align-items: center; justify-content: space-between; gap: 18px;">
+    <div style="background-color: #1E3A8A; padding: 18px 24px; border-radius: 10px; margin-bottom: 18px; border-left: 6px solid #38BDF8; display: flex; align-items: center; justify-content: space-between; gap: 18px;">
         <div style="flex-shrink: 0;">{left_logo_html}</div>
         <div style="text-align: center; flex-grow: 1;">
-            <h2 style="color: #FFFFFF; margin: 0; font-size: 24px; letter-spacing: 0.5px;">{COLLEGE_NAME}</h2>
-            <h4 style="color: #BAE6FD; margin: 4px 0 6px 0; font-weight: 500; font-size: 16px;">{DEPARTMENT_NAME}</h4>
-            <p style="color: #E2E8F0; margin: 0; font-size: 14px;">Examination Marks Entry Portal (Mid-Sem • Remedial • ESE • PA)</p>
+            <h2 style="color: #FFFFFF; margin: 0; font-family: 'Georgia', 'Times New Roman', serif; font-size: 28px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase;">
+                {COLLEGE_NAME}
+            </h2>
+            <h4 style="color: #BAE6FD; margin: 6px 0 6px 0; font-family: 'Segoe UI', 'Calibri', sans-serif; font-size: 18px; font-weight: 600; letter-spacing: 0.4px;">
+                {DEPARTMENT_NAME}
+            </h4>
+            <p style="color: #E2E8F0; margin: 0; font-family: 'Segoe UI', 'Calibri', sans-serif; font-size: 14px;">
+                Examination Marks Entry Portal (Mid-Sem • Remedial • ESE • PA)
+            </p>
         </div>
         <div style="flex-shrink: 0;">{right_logo_html}</div>
     </div>
