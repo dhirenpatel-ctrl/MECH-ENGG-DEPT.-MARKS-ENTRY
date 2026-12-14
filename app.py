@@ -213,6 +213,107 @@ def sync_from_excel(conn):
     conn.commit()
 
 
+def restore_from_backup_excel(conn, uploaded_file):
+    """Restores all Mid, Remedial, ESE, and PA marks from the Detailed_Audit_Log tab of a compiled backup Excel."""
+    xl = pd.ExcelFile(uploaded_file)
+    if "Detailed_Audit_Log" not in xl.sheet_names:
+        raise ValueError("Uploaded Excel does not contain the 'Detailed_Audit_Log' sheet.")
+
+    df_audit = xl.parse("Detailed_Audit_Log", header=3)
+    required_cols = {"Enrollment No", "Course Code"}
+    if not required_cols.issubset(set(df_audit.columns)):
+        raise ValueError("Invalid backup structure in 'Detailed_Audit_Log'.")
+
+    cursor = conn.cursor()
+    restored_count = 0
+
+    def safe_num(val):
+        return float(val) if pd.notna(val) else 0.0
+
+    for _, row in df_audit.dropna(subset=["Enrollment No", "Course Code"]).iterrows():
+        enroll = str(row["Enrollment No"]).strip()
+        code = str(row["Course Code"]).strip()
+        if not enroll or enroll.lower() in ["not enrolled", "na", "n/a", "nan", "-"]:
+            continue
+
+        # 1. Restore Mid-Sem if entered
+        if "Mid_Status" in df_audit.columns and pd.notna(row["Mid_Status"]):
+            mid_st = str(row["Mid_Status"]).strip()
+            if mid_st in ["Present", "Absent", "Detained"]:
+                q1 = safe_num(row.get("Mid_Q1"))
+                q2 = safe_num(row.get("Mid_Q2"))
+                q3 = safe_num(row.get("Mid_Q3"))
+                q4 = safe_num(row.get("Mid_Q4"))
+                tot = 0.0 if mid_st in ["Absent", "Detained"] else safe_num(row.get("Mid_Total"))
+                cursor.execute(
+                    """
+                    INSERT INTO marks (enrollment_no, course_code, exam_type, q1, q2, q3, q4, marks_obtained, status)
+                    VALUES (?, ?, 'Mid', ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(enrollment_no, course_code, exam_type) DO UPDATE SET
+                        q1=excluded.q1, q2=excluded.q2, q3=excluded.q3, q4=excluded.q4,
+                        marks_obtained=excluded.marks_obtained, status=excluded.status
+                    """,
+                    (enroll, code, q1, q2, q3, q4, tot, mid_st),
+                )
+                restored_count += 1
+
+        # 2. Restore Remedial if entered
+        if "Rem_Status" in df_audit.columns and pd.notna(row["Rem_Status"]):
+            rem_st = str(row["Rem_Status"]).strip()
+            if rem_st in ["Present", "Absent", "Detained"]:
+                q1 = safe_num(row.get("Rem_Q1"))
+                q2 = safe_num(row.get("Rem_Q2"))
+                q3 = safe_num(row.get("Rem_Q3"))
+                q4 = safe_num(row.get("Rem_Q4"))
+                tot = 0.0 if rem_st in ["Absent", "Detained"] else safe_num(row.get("Rem_Total"))
+                cursor.execute(
+                    """
+                    INSERT INTO marks (enrollment_no, course_code, exam_type, q1, q2, q3, q4, marks_obtained, status)
+                    VALUES (?, ?, 'Remedial', ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(enrollment_no, course_code, exam_type) DO UPDATE SET
+                        q1=excluded.q1, q2=excluded.q2, q3=excluded.q3, q4=excluded.q4,
+                        marks_obtained=excluded.marks_obtained, status=excluded.status
+                    """,
+                    (enroll, code, q1, q2, q3, q4, tot, rem_st),
+                )
+                restored_count += 1
+
+        # 3. Restore ESE if entered
+        if "ESE_Status" in df_audit.columns and pd.notna(row["ESE_Status"]):
+            ese_st = str(row["ESE_Status"]).strip()
+            if ese_st in ["Present", "Absent", "Detained"]:
+                tot = 0.0 if ese_st in ["Absent", "Detained"] else safe_num(row.get("ESE_Marks"))
+                cursor.execute(
+                    """
+                    INSERT INTO marks (enrollment_no, course_code, exam_type, q1, q2, q3, q4, marks_obtained, status)
+                    VALUES (?, ?, 'ESE', 0.0, 0.0, 0.0, 0.0, ?, ?)
+                    ON CONFLICT(enrollment_no, course_code, exam_type) DO UPDATE SET
+                        marks_obtained=excluded.marks_obtained, status=excluded.status
+                    """,
+                    (enroll, code, tot, ese_st),
+                )
+                restored_count += 1
+
+        # 4. Restore PA if entered
+        if "PA_Status" in df_audit.columns and pd.notna(row["PA_Status"]):
+            pa_st = str(row["PA_Status"]).strip()
+            if pa_st in ["Present", "Absent", "Detained"]:
+                tot = 0.0 if pa_st in ["Absent", "Detained"] else safe_num(row.get("PA_Marks"))
+                cursor.execute(
+                    """
+                    INSERT INTO marks (enrollment_no, course_code, exam_type, q1, q2, q3, q4, marks_obtained, status)
+                    VALUES (?, ?, 'PA', 0.0, 0.0, 0.0, 0.0, ?, ?)
+                    ON CONFLICT(enrollment_no, course_code, exam_type) DO UPDATE SET
+                        marks_obtained=excluded.marks_obtained, status=excluded.status
+                    """,
+                    (enroll, code, tot, pa_st),
+                )
+                restored_count += 1
+
+    conn.commit()
+    return restored_count
+
+
 init_db()
 
 
@@ -356,12 +457,6 @@ with col_right:
     if dept_logo_path:
         st.image(dept_logo_path, use_container_width=True)
 
-if not college_logo_path or not dept_logo_path:
-    st.warning(
-        f"Logo check in `{APP_DIR}` — Found College Logo: `{bool(college_logo_path)}` | Found Dept Logo: `{bool(dept_logo_path)}`. "
-        f"Ensure image files are named `{COLLEGE_LOGO_FILE}` and `{DEPT_LOGO_FILE}`."
-    )
-
 st.markdown("<div style='margin-bottom: 12px;'></div>", unsafe_allow_html=True)
 
 conn = get_connection()
@@ -410,14 +505,35 @@ with st.sidebar:
             if entered_pwd == ADMIN_PASSWORD:
                 is_admin = True
                 st.success("Admin access verified (All courses unlocked).")
+
+                # 1. Backup / Export
                 excel_bytes = build_compiled_excel(conn)
                 st.download_button(
-                    label="Download Compiled Mark Sheet (Excel)",
+                    label="Download Compiled Mark Sheet (Backup)",
                     data=excel_bytes,
                     file_name="Compiled_All_Exams_Marksheet.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     type="primary",
                 )
+
+                # 2. 1-Click Restore from Backup Excel
+                st.markdown("---")
+                st.caption("Restore Marks from Previous Backup Excel")
+                backup_file = st.file_uploader(
+                    "Upload Compiled_All_Exams_Marksheet.xlsx",
+                    type=["xlsx"],
+                    key="backup_uploader",
+                )
+                if backup_file is not None:
+                    if st.button("Restore All Marks Now"):
+                        try:
+                            count = restore_from_backup_excel(conn, backup_file)
+                            st.success(f"Restored {count} exam mark entries from backup!")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"Restore failed: {e}")
+
+                # 3. Sync New Semester / Master Data
                 st.markdown("---")
                 st.caption("Semester Promotion & Course Update")
                 if st.button("Sync New Semester from master_data.xlsx"):
